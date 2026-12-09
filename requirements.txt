@@ -1,0 +1,10 @@
+numpy
+scipy
+scikit-image
+cvxpy
+pillow
+pyyaml
+matplotlib
+aiohttp
+python-socketio
+casadi
