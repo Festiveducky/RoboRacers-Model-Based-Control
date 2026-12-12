@@ -3,14 +3,19 @@ from os import utime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from benchmark import rank
 from ui.catalog import scan, sort_paths
 from control import Route, corner_speed_cap, pace_limits, speed_profile
+from planning.refinement import sharp_turn_exits
 from slam import Lines, inverse, transform
+from sim.official import OfficialSimulator
 from turn_calibration import yaw_model
+from validation.benchmark import corner_exit_errors
+from validation.tune import better_exits, export_pace, tune
 
 
 class LocalizationTests(unittest.TestCase):
@@ -200,6 +205,99 @@ class ReserveTests(unittest.TestCase):
             self.assertEqual(paths[0].geometry, planned.geometry)
             self.assertEqual(paths[0].profile_key, planned.profile_key)
             self.assertEqual(paths[0].control_rate, planned.control_rate)
+
+
+class TuneTests(unittest.TestCase):
+    def test_hairpin_protection_wraps_across_the_lap_seam(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            s = np.arange(100) * .05
+            distance = np.minimum(s, 5. - s)
+            curvature = -1.6 * np.exp(-(distance/.35)**2)
+            np.savez(folder / "path.npz", s=s, curvature=curvature)
+            np.savez(folder / "profile.npz", speed=np.full(len(s), 3.))
+            self.assertEqual(sharp_turn_exits(folder), [(1.4, 3.)])
+
+    def test_exit_scoring_uses_the_same_stations_and_ignores_the_standing_lap(self):
+        with TemporaryDirectory() as directory:
+            reference = Path(directory) / "path.npz"
+            log = Path(directory) / "telemetry.jsonl"
+            s = np.arange(12.0)
+            curvature = np.array([0, 0, .6, .6, .2, .05, 0, 0, 0, 0, 0, 0])
+            xy = np.column_stack((s, np.zeros_like(s)))
+            np.savez(reference, s=s, xy=xy, heading=np.zeros_like(s), curvature=curvature)
+            rows = [
+                dict(lap_count=lap, truth=[station, offset, 0])
+                for lap, offset in ((0, -.7), (1, .08), (2, .08))
+                for station in s
+            ]
+            log.write_text("\n".join(map(json.dumps, rows)))
+            np.testing.assert_allclose(corner_exit_errors(reference, [log]), [-.08, -.08])
+            np.savez(reference, s=s, xy=xy, heading=np.zeros_like(s), curvature=-curvature)
+            np.testing.assert_allclose(corner_exit_errors(reference, [log]), [.08, .08])
+
+    def test_tighter_exit_selection_limits_pace_and_wide_exit_regressions(self):
+        baseline = {"median_flying_s": 12.9}
+        original = (.02, .08)
+        self.assertTrue(better_exits(baseline, {"median_flying_s": 12.93}, original, (-.04, .085)))
+        self.assertFalse(better_exits(baseline, {"median_flying_s": 12.97}, original, (-.04, .085)))
+        self.assertFalse(better_exits(baseline, {"median_flying_s": 12.9}, original, (-.04, .11)))
+        self.assertFalse(better_exits(baseline, {"median_flying_s": 12.9}, original, (-.01, .06)))
+
+    def test_unplanned_survey_races_joint_solution_and_exact_baseline(self):
+        with TemporaryDirectory() as directory:
+            survey = Path(directory) / "survey"
+            reference = survey / "route/path.npz"
+            output = Path(directory) / "result"
+            geometry = dict(s=np.arange(4.), xy=np.eye(4, 2),
+                            heading=np.zeros(4), curvature=np.full(4, .4))
+
+            def plan_map(folder):
+                self.assertEqual(folder, survey)
+                reference.parent.mkdir(parents=True)
+                np.savez(reference, **geometry)
+
+            def joint(folder, path, target, *limits):
+                self.assertEqual((folder, path), (survey, reference))
+                export_pace(target.with_name("baseline"), target, limits)
+
+            def race(config, folder, attempts, laps, *_args, **_kwargs):
+                rows = []
+                for item in config["candidates"]:
+                    name = item["name"]
+                    self.assertEqual(item["rate"], 20)
+                    if name == "baseline":
+                        with np.load(item["profile"]) as profile:
+                            np.testing.assert_array_equal(profile["speed"], Route(reference, 5.5, 3.).speed)
+                    rows.append(dict(name=name, completed=attempts, skipped_lidar_scans=0,
+                                     missed_compute_deadlines=0, clean_laps=attempts*laps,
+                                     median_flying_s=11.2 if name == "joint-pace-1" else 12.))
+                return sorted(rows, key=lambda row: row["median_flying_s"])
+
+            with (patch("validation.tune.plan", side_effect=plan_map) as planner,
+                  patch("validation.tune.solve", side_effect=joint) as solver,
+                  patch("validation.tune.compare", side_effect=race) as benchmark):
+                path, _ = tune(survey, "icra-2026", None, None, output, 5.5, 3., 10,
+                               None, lambda _: None, lambda: False)
+
+            planner.assert_called_once_with(survey)
+            self.assertEqual(solver.call_count, 3)
+            self.assertEqual([call.args[2:4] for call in benchmark.call_args_list], [(1, 2), (2, 3)])
+            self.assertEqual(path, output / "path.npz")
+            winner = json.loads((output / "candidate.json").read_text())
+            self.assertEqual(winner["control_hz"], 20)
+            self.assertEqual(winner["lockstep_validation"]["name"], "joint-pace-1")
+
+
+class OfficialProtocolTests(unittest.TestCase):
+    def test_icra_2025_uses_the_stock_global_reset_field(self):
+        simulator = OfficialSimulator.__new__(OfficialSimulator)
+        simulator.track = "icra-2025"
+        packet = simulator._reply((.2, -.3))
+        self.assertTrue(packet.startswith("42"))
+        self.assertEqual(json.loads(packet[2:]), [
+            "Bridge", {"V1 Throttle": "0.2", "V1 Steering": "-0.3", "Reset": "False"},
+        ])
 
 
 if __name__ == "__main__":

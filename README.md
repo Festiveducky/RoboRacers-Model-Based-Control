@@ -23,7 +23,7 @@ uv pip install --python slam_mpc/.venv/Scripts/python.exe -r slam_mpc/requiremen
 slam_mpc/.venv/Scripts/python.exe slam_mpc/run.py gui --track icra-2026 --map-dir slam_mpc/runs/icra-2026/autonomous --speed 8.8 --lateral 7.4
 ```
 
-The last command loads the recorded Track 3 walls and raceline. Select **Race** to run three laps. The dashboard shows the estimated path, current scan, map and speed. To start from a blank map, omit `--map-dir`, select the course, then use **Map**, **Plan** and **Race**. Use the **Map** and **Path** lists to load earlier surveys and profiles.
+The last command loads the recorded Track 3 walls and raceline. Select **Race** to run three laps. The dashboard shows the estimated path, current scan, map and speed. To start from a blank map, omit `--map-dir`, select the course, then use **Map**. Once mapping completes, select **Optimize Raceline** to generate and validate a race path in one step. Use **Race** to replay the selected result. The **Map** and **Path** lists load earlier surveys and profiles.
 
 Switching courses in the dashboard loads the new course's pace. IROS 2026 defaults to a 6.5 m/s speed cap and a 4.0 m/s² lateral acceleration cap. You can edit the caps after selecting the course. The CLI uses the same defaults and accepts explicit `--speed` and `--lateral` overrides.
 
@@ -208,9 +208,13 @@ The solver proposes candidates for closed-loop validation. Use **Refresh Lists**
 `Plan` in the dashboard builds a minimum-curvature line. The controls below it expose the joint planning workflow.
 
 - **Joint Plan** generates a raceline and speed profile and selects them when the solve finishes. It uses the pace fields when starting from a map and inherits the limits from a selected joint profile.
-- **Auto Tune** first screens course-specific race pace on conservative joint plans using the selected raceline. It compares the finalists against the original profile in two three-lap lockstep races. The Track 3 pace screen uses at least 20 Hz. When the pace search finds no winner, Auto Tune tries joint refinements and uses collision logs to generate smaller steps where needed. The dashboard keeps the current selection when no candidate improves on the baseline. **Stop** cancels the current race or stops after the current solver pass.
+- **Optimize Raceline** generates a minimum-curvature baseline if the map has no path, then runs joint geometry and speed optimization at course-specific pace settings. It also tests faster profiles on the original line. Finalists race the starting line and profile in two three-lap lockstep attempts. A winner must complete both attempts with zero skipped scans and compute overruns, and improve the median flying lap by at least 0.15 s if the baseline completes both attempts. Track 3 pace testing uses at least 20 Hz, and the saved winner carries its tested control rate. If the first screen finds no winner, the tuner tries joint refinements and uses collision logs to limit changes near failed sections. Full validation takes several minutes. **Stop** cancels the current race or stops after the current solver pass.
 - **Race Latest Plan** runs the newest saved plan for the selected course in lockstep Unity. The label beside it shows the plan and survey it will use.
 - **Test Official Pace** runs the selected speed profile on official Track 3 with timing compensation and its saved targets. **Race Official Track 3** uses the usual conservative fallback for profiles without a verified official result.
+
+On ICRA 2025, **Optimize Raceline** also screens a shorter line at 20 Hz. Its speed profile reduces speed where curvature changes quickly and advances braking targets for tight corners. The dashboard validates candidates in lockstep. Use the stock player to check official lap times. [ICRA 2025 stock-player commands](SETUP-WINDOWS.md#official-icra-2025-competition-build)
+
+The ICRA 2025 tuner also tries a line that stays farther inside as corners unwind. It preserves the tested trajectory through the sharpest hairpins and compares the driven exits at the same points on the original raceline in two three-lap attempts. It keeps the refinement when the median exit moves at least 5 cm inward, the 90th percentile moves outward by at most 2 cm, and the median flying lap is within 0.05 s of the original. This pass also works when tuning a saved race profile.
 
 `planning.refinement` runs several joint solves with smaller movement bounds, using the validated candidate's pace limits. It exports each feasible proposal. Race the proposals with `benchmark.py`. Use `--backtrack PROPOSAL` and pass the corresponding race folders with `--collision-run` to generate smaller steps and restore the baseline line and speed automatically near observed crashes.
 

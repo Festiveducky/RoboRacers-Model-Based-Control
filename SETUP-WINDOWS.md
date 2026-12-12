@@ -24,7 +24,7 @@ git clone https://github.com/Festiveducky/RoboRacers-Model-Based-Control.git
 Set-Location .\RoboRacers-Model-Based-Control
 
 git clone --filter=blob:none --no-checkout https://github.com/Festiveducky/autodrive_devkit.git ..\autodrive_devkit
-git -C ..\autodrive_devkit sparse-checkout set --cone autodrive_roboracer
+git -C ..\autodrive_devkit sparse-checkout set --cone autodrive_roboracer config
 git -C ..\autodrive_devkit checkout --detach 25942748c6f0c14816468b09c903ca435b334cf6
 
 $zip = Join-Path $env:USERPROFILE 'Downloads\slam-mpc-runtime-win-x64.zip'
@@ -70,7 +70,7 @@ A successful run exits with code 0 and records `"result": "completed"`, one valu
 & $python .\run.py gui --source $source --track icra-2026 --map-dir $map --speed 5.0 --lateral 3.0
 ```
 
-Select **Race** for a normal three-lap run. Add `--visible` to the launch command if you want the Unity window when a run starts. Use **Map**, **Plan**, and **Race** to create a new survey and raceline. To start with a blank map, omit `--map-dir $map`. The ZIP includes centerline CSVs for all six selectable courses for the development survey mode in `survey.py`.
+Select **Race** for a normal three-lap run. Add `--visible` to the launch command if you want the Unity window when a run starts. To start with a blank map, omit `--map-dir $map`. Select **Map**, then **Optimize Raceline** once the map is saved. The optimizer generates and tests race paths in the lockstep player and selects the validated winner for **Race**. The ZIP includes centerline CSVs for all six selectable courses for the development survey mode in `survey.py`.
 
 ### Optional official Track 3 player
 
@@ -82,6 +82,22 @@ $official = 'C:\path\to\AutoDRIVE Simulator.exe'
 ```
 
 Select **Race Official Track 3** in the dashboard. In the official player's menu, click **Connect** using the local IP and port shown by the dashboard. The standard **Race** button still launches the bundled lockstep player. [AutoDRIVE ICRA 2026 downloads and documentation](https://autodrive-ecosystem.github.io/competitions/roboracer-sim-racing-icra-2026/)
+
+### Official ICRA 2025 competition build
+
+Download the [ICRA 2025 Windows compete ZIP](https://github.com/AutoDRIVE-Ecosystem/AutoDRIVE-RoboRacer-Sim-Racing/releases/download/2025-icra/autodrive_simulator_compete_windows.zip) and extract it to its own directory. Keep the ICRA 2025 executable separate from the ICRA 2026 executable.
+
+```powershell
+$player = 'C:\path\to\icra-2025\autodrive_simulator\AutoDRIVE Simulator.exe'
+$map = '.\runs\icra-2025\stock-survey'
+$plan = '.\runs\icra-2025\short-line'
+& $python .\run.py map --track icra-2025 --official --official-compensation --official-player $player --source $source --wall-side left --output $map
+& $python .\run.py plan --map-dir $map
+& $python -m planning.joint $map $plan --speed 10.3 --lateral 8.5 --tight-lateral 6.4 --length-cost 0.24 --curvature-jerk 26 --tight-brake-lead 0.28
+& $python .\run.py race --track icra-2025 --official --official-compensation --official-player $player --source $source --map-dir $map --path "$plan/path.npz" --profile "$plan/profile.npz" --rate 20 --laps 3
+```
+
+Click the connection control in the official player's left menu when the mapping or race command prints its localhost address. Compare flying laps in `summary.json`. These use the competition player's recorded last-lap times.
 
 ## Bring over previous experiments if needed
 

@@ -1,4 +1,4 @@
-"""Connect the stock Track 3 Unity player to the SLAM/MPC runner."""
+"""Connect a stock AutoDRIVE Unity player to the SLAM/MPC runner."""
 import asyncio
 import json
 import os
@@ -17,7 +17,10 @@ from localization.core import wrap
 
 TRACK = "icra-2026"
 STOCK_LIDAR = (-3*np.pi/4, np.deg2rad(.25), .06, 10.)
-TRACK3_SPAWN = np.array([.8008, 3.1583, -np.pi/2])
+SPAWNS = {
+    TRACK: np.array([.8008, 3.1583, -np.pi/2]),
+    "icra-2025": np.array([.7408, 3.1583, -np.pi/2]),
+}
 REPLY_BUDGET = .023
 POSE_LEAD = .025
 
@@ -68,13 +71,14 @@ class StockClock:
 class OfficialSimulator:
     """Receive live snapshots and hold the most recent command between solves."""
 
-    def __init__(self, player, source, output, publish, stopped, port=4567, rate=10):
+    def __init__(self, player, source, output, publish, stopped, port=4567, rate=10, *, track=TRACK):
         self.player_path = Path(player).resolve()
         self.output = output.resolve()
         self.publish = publish
         self.stopped = stopped
         self.port = port
         self.rate = rate
+        self.track = track
         self.command = (0., 0.)
         self.compensate_timing = False
         self.clock = StockClock()
@@ -154,6 +158,12 @@ class OfficialSimulator:
             await runner.cleanup()
 
     def _reply(self, action):
+        if self.track == "icra-2025":
+            # The 2025 stock protocol uses a global reset field.
+            throttle, steering = action
+            return "42" + json.dumps(["Bridge", {
+                "V1 Throttle": str(throttle), "V1 Steering": str(steering), "Reset": "False",
+            }])
         fields = self.command_fields({1: action})
         fields.update({"V1 Headlights": "0", "V1 Indicators": "0"})
         return "42" + json.dumps(["Bridge", fields])
@@ -190,13 +200,14 @@ class OfficialSimulator:
                     "-screen-width", "1000", "-screen-height", "650",
                     "-logFile", str(self.output / "official-unity.log")]
             self.player = subprocess.Popen(args, cwd=self.player_path.parent)
-            self.publish({"status": f"Official Track 3 at {self.rate:g} Hz. Open the player menu and click Connect on 127.0.0.1:{self.port}."})
+            self.publish({"status": f"Official {self.track} at {self.rate:g} Hz. Open the player menu and click Connect on 127.0.0.1:{self.port}."})
             self.current = self._next_frame(timeout=90)
             origin = self.current.truth
-            if (np.linalg.norm(origin[:2] - TRACK3_SPAWN[:2]) > .30
-                    or abs(wrap(origin[2] - TRACK3_SPAWN[2])) > .30
+            spawn = SPAWNS[self.track]
+            if (np.linalg.norm(origin[:2] - spawn[:2]) > .30
+                    or abs(wrap(origin[2] - spawn[2])) > .30
                     or self.current.truth_speed > .25):
-                raise RuntimeError("Start the official Track 3 player at its normal spawn before connecting.")
+                raise RuntimeError(f"Start the official {self.track} player at its normal spawn before connecting.")
             self.origin = origin
             return self
         except BaseException:
@@ -212,11 +223,14 @@ class OfficialSimulator:
                 if self.stopped() or self.player.poll() is not None:
                     raise RuntimeError("The official player was stopped.")
                 if monotonic() >= deadline:
-                    raise RuntimeError("No new telemetry from the official Track 3 player.")
+                    raise RuntimeError(f"No new telemetry from the official {self.track} player.")
                 self.changed.wait(.1)
             timestamp, self.consumed, data = self.latest
         value = self.decoder.decode(data, 1)
-        return decode_frame(value, timestamp, self.consumed, STOCK_LIDAR)
+        frame = decode_frame(value, timestamp, self.consumed, STOCK_LIDAR)
+        if "Linear Velocity" not in value.fields:
+            frame.truth_speed = abs(float(value.fields["Speed"]))
+        return frame
 
     def frame(self):
         return self.current

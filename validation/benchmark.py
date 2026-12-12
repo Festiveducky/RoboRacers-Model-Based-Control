@@ -4,8 +4,41 @@ import json
 from pathlib import Path
 
 import numpy as np
+from scipy.spatial import cKDTree
 
+from planning.joint import corner_exit_weights
 from run import parser, run
+
+
+def corner_exit_errors(reference, logs):
+    """Measure signed outward deviation on uniformly spaced reference stations."""
+    with np.load(reference) as data:
+        s, xy = data["s"], data["xy"]
+        heading, curvature = data["heading"], data["curvature"]
+    weights = corner_exit_weights(s, curvature)
+    exits = np.abs(weights) >= .20
+    if not exits.any():
+        return None
+    tangent = np.column_stack((np.cos(heading), np.sin(heading)))
+    normal = np.column_stack((-np.sin(heading), np.cos(heading)))
+    tree = cKDTree(xy)
+    period = (s[1] - s[0]) * len(s)
+    outward = []
+    for log in logs:
+        rows = [json.loads(line) for line in log.read_text().splitlines()]
+        laps = np.asarray([row["lap_count"] for row in rows])
+        points = np.asarray([row["truth"][:2] for row in rows])
+        for lap in np.unique(laps)[1:]:
+            samples = points[laps == lap]
+            if len(samples) < 2:
+                continue
+            _, index = tree.query(samples)
+            delta = samples - xy[index]
+            station = s[index] + np.sum(delta * tangent[index], axis=1)
+            lateral = np.sum(delta * normal[index], axis=1)
+            shifted = np.interp(s[exits], station, lateral, period=period)
+            outward.extend(-np.sign(weights[exits]) * shifted)
+    return tuple(float(value) for value in np.quantile(outward, (.5, .9))) if outward else None
 
 
 def summarize(name, results, laps):

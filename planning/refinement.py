@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 
 import numpy as np
+from scipy.ndimage import gaussian_filter1d
+from scipy.signal import find_peaks
 from scipy.spatial import cKDTree
 
 from planning.joint import (
@@ -14,6 +16,7 @@ from planning.joint import (
 
 # Coarser offsets first, with tighter movement bounds for later refinements.
 REFINEMENT_STEPS = ((24, .18), (32, .13), (40, .09), (32, .07))
+PLANNER_SETTINGS = ("length_cost", "curvature_jerk", "tight_brake_lead", "exit_cost")
 
 
 def path_and_speed(folder):
@@ -28,6 +31,20 @@ def distance_table(path):
     parameter = np.linspace(0, path.period, max(4000, len(path.points)*20)+1)
     distance = np.r_[0., np.cumsum(np.linalg.norm(np.diff(path.spline(parameter), axis=0), axis=1))]
     return parameter, distance
+
+
+def sharp_turn_exits(folder):
+    """Find hairpins whose tested geometry and pace should carry through the exit."""
+    with np.load(folder / "path.npz") as path, np.load(folder / "profile.npz") as profile:
+        stations, curvature, speed = path["s"], path["curvature"], profile["speed"]
+    ds = stations[1] - stations[0]
+    period = len(stations) * ds
+    magnitude = gaussian_filter1d(np.abs(curvature), .12/ds, mode="wrap")
+    count = len(stations)
+    peaks = find_peaks(np.tile(magnitude, 3), height=1.10, distance=max(1, int(2./ds)))[0]
+    peaks = peaks[(count <= peaks) & (peaks < 2*count)] - count
+    exits = (stations[peaks] + 1.4) % period
+    return list(zip(exits.tolist(), np.interp(exits, stations, speed, period=period).tolist()))
 
 
 def taper(stations, period, failures):
@@ -83,7 +100,8 @@ def backtrack(baseline, proposal, survey, output, blend, failures=()):
     nominal = np.interp(base_station, base_s, base_speed, period=bd[-1])
     target = np.interp(proposal_station, change_s, change_speed, period=cd[-1])
     target = nominal + blend * taper(base_station, bd[-1], failures) * (target - nominal)
-    limits = json.loads((proposal/"candidate.json").read_text())["speed_limits"]
+    proposal_metadata = json.loads((proposal/"candidate.json").read_text())
+    limits = proposal_metadata["speed_limits"]
     straight, lateral, tight = limits
     limit = np.minimum(target, corner_speed_cap(curvature, straight, lateral, tight))
     speeds = speed_profile(curvature, length/len(s), limit, lateral)
@@ -96,6 +114,7 @@ def backtrack(baseline, proposal, survey, output, blend, failures=()):
     data = dict(generated_at=generated, map_dir=str(survey.resolve()), speed_limits=limits, footprint=check,
                 exported_ideal_s=ideal, blend=blend, protected=failures,
                 reference=str(baseline), proposal=str(proposal))
+    data.update({key: proposal_metadata[key] for key in PLANNER_SETTINGS if key in proposal_metadata})
     (output/"candidate.json").write_text(json.dumps(data, indent=2)+"\n")
     return ideal
 
@@ -104,6 +123,7 @@ def refine(survey, baseline, output, publish=lambda _: None, stopped=lambda: Fal
     """Export each feasible joint solve and continue from the best predicted improvement."""
     previous = json.loads((baseline / "candidate.json").read_text())
     limits = previous["speed_limits"]
+    settings = {key: previous[key] for key in PLANNER_SETTINGS if key in previous}
     score = previous["exported_ideal_s"]
     reference = baseline / "path.npz"
     results = []
@@ -113,7 +133,8 @@ def refine(survey, baseline, output, publish=lambda _: None, stopped=lambda: Fal
         proposal = output / f"iteration-{index}"
         publish(f"Joint refinement {index} of {len(REFINEMENT_STEPS)}…")
         try:
-            candidate = solve(survey, reference, proposal, *limits, offsets=knots, offset_limit=offset)
+            candidate = solve(survey, reference, proposal, *limits, offsets=knots, offset_limit=offset,
+                              **settings)
         except (RuntimeError, ValueError) as exc:
             results.append({"proposal": str(proposal), "error": str(exc)})
             continue

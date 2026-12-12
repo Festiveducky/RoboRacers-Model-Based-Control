@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 from scipy.interpolate import CubicSpline
+from scipy.ndimage import gaussian_filter1d, maximum_filter1d
 
 from sim.player import WHEELBASE
 from tracking.mpc import YAW_RESPONSE
@@ -42,8 +43,29 @@ def corridor_bounds(grid, xy, heading, config, offset_limit):
     return bounds
 
 
+def corner_exit_weights(s, curvature):
+    """Identify the inside of an unwinding turn, fading out before an opposite bend."""
+    period = (s[1] - s[0]) * len(s)
+    previous = np.interp(s - 1.25, s, curvature, period=period)
+    upcoming = np.interp(s + .85, s, curvature, period=period)
+    direction = np.sign(previous)
+    unwind = np.clip((np.abs(previous) - np.abs(curvature)) / .35, 0., 1.)
+    turn = np.clip((np.abs(previous) - .22) / .28, 0., 1.)
+    reversal = np.clip(1. + direction * upcoming / .23, 0., 1.)
+    return direction * unwind * turn * reversal
+
+
 def solve(survey, reference, output, straight, lateral, tight, spacing=.23, offsets=14,
-          offset_limit=.28):
+          offset_limit=.28, *, length_cost=0., curvature_jerk=None, tight_brake_lead=0.,
+          exit_cost=0.):
+    if not np.isfinite(length_cost) or length_cost < 0:
+        raise ValueError("Path length cost must be finite and nonnegative.")
+    if curvature_jerk is not None and (not np.isfinite(curvature_jerk) or curvature_jerk <= 0):
+        raise ValueError("Curvature jerk limit must be positive and finite.")
+    if not np.isfinite(tight_brake_lead) or tight_brake_lead < 0:
+        raise ValueError("Tight-turn braking lead must be finite and nonnegative.")
+    if not np.isfinite(exit_cost) or exit_cost < 0:
+        raise ValueError("Corner exit cost must be finite and nonnegative.")
     try:
         import casadi as ca
     except ImportError as exc:
@@ -100,7 +122,12 @@ def solve(survey, reference, output, straight, lateral, tight, spacing=.23, offs
     segment_time = 2*step/(v+next_row(v))
     problem.subject_to(problem.bounded(-1.15*segment_time, next_row(steer)-steer, 1.15*segment_time))
     ideal = ca.sum1(segment_time)
-    problem.minimize(ideal + .025*ca.sumsqr(shift))
+    objective = ideal + .025*ca.sumsqr(shift)
+    if length_cost:
+        objective += length_cost * ca.sum1(step)
+    if exit_cost:
+        objective -= exit_cost * ds0 * ca.dot(ca.DM(corner_exit_weights(s, k)), lateral_offset)
+    problem.minimize(objective)
     initial = speed_profile(k, ds0, corner_speed_cap(k, straight, lateral, tight), lateral)
     problem.set_initial(q, initial**2)
     problem.set_initial(shift, 0)
@@ -125,6 +152,19 @@ def solve(survey, reference, output, straight, lateral, tight, spacing=.23, offs
     ds = total/len(s)
     cap = np.minimum(target, corner_speed_cap(curvature, straight, lateral, tight))
     speed = speed_profile(curvature, ds, cap, lateral)
+    if curvature_jerk is not None:
+        # Reserve time for steering reversals where the lateral load changes rapidly.
+        # At constant speed the curvature contribution to lateral jerk is v³ dk/ds.
+        dk_ds = gaussian_filter1d(curvature, .30/ds, order=1, mode="wrap") / ds
+        turn_cap = np.cbrt(curvature_jerk / np.maximum(np.abs(dk_ds), 1e-7))
+        speed = speed_profile(curvature, ds, np.minimum(speed, turn_cap), lateral)
+    if tight_brake_lead:
+        # Look ahead for tight bends and move their braking targets upstream.
+        window = int(np.ceil(3.5/ds))
+        ahead = maximum_filter1d(np.abs(curvature), window, origin=-(window//2), mode="wrap")
+        weight = np.clip((ahead - .55)/.35, 0., 1.)
+        preview = np.interp(s + tight_brake_lead*speed*weight, s, speed, period=total)
+        speed = speed_profile(curvature, ds, np.minimum(speed, preview), lateral)
     generated = datetime.now(timezone.utc).isoformat()
     output.mkdir(parents=True)
     np.savez_compressed(output/"path.npz", s=s, xy=xy, heading=psi, curvature=curvature,
@@ -134,7 +174,9 @@ def solve(survey, reference, output, straight, lateral, tight, spacing=.23, offs
                     baseline_ideal_s=float(np.sum(2*ds0/(initial+np.roll(initial, -1)))),
                     solved_ideal_s=float(result.value(ideal)),
                     exported_ideal_s=float(np.sum(2*ds/(speed+np.roll(speed, -1)))),
-                    speed_limits=[straight, lateral, tight], footprint=check, offset_scale=offset_scale)
+                    speed_limits=[straight, lateral, tight], footprint=check, offset_scale=offset_scale,
+                    length_cost=length_cost, curvature_jerk=curvature_jerk, tight_brake_lead=tight_brake_lead,
+                    exit_cost=exit_cost)
     (output/"candidate.json").write_text(json.dumps(metadata, indent=2)+"\n")
     return metadata
 
@@ -148,10 +190,17 @@ def main():
     cli.add_argument("--lateral", type=float, default=9.3)
     cli.add_argument("--tight-lateral", type=float, default=6.8)
     cli.add_argument("--offset", type=float, default=.28)
+    cli.add_argument("--offsets", type=int, default=14, help="number of periodic offset knots")
+    cli.add_argument("--length-cost", type=float, default=0., help="path length weight in estimated seconds per metre")
+    cli.add_argument("--curvature-jerk", type=float, help="speed cap for the curvature contribution to lateral jerk in m/s³")
+    cli.add_argument("--tight-brake-lead", type=float, default=0., help="advance tight-turn braking targets by this many seconds")
+    cli.add_argument("--exit-cost", type=float, default=0., help="reward staying farther inside at corner exits")
     args = cli.parse_args()
     reference = args.reference or args.map/"route/path.npz"
     print(json.dumps(solve(args.map, reference, args.output, args.speed, args.lateral,
-                           args.tight_lateral, offset_limit=args.offset), indent=2))
+                           args.tight_lateral, offsets=args.offsets, offset_limit=args.offset,
+                           length_cost=args.length_cost, curvature_jerk=args.curvature_jerk,
+                           tight_brake_lead=args.tight_brake_lead, exit_cost=args.exit_cost), indent=2))
 
 
 if __name__ == "__main__":

@@ -19,14 +19,16 @@ def run(options, output, publish=lambda _: None, stopped=lambda: False, mapping_
     official_compensation = official and getattr(options, "official_compensation", False)
     rate = min(options.rate, 10) if official_pace else options.rate
     if official:
-        from sim.official import TRACK, OfficialSimulator, find_player, predict_pose
-        if options.track != TRACK or options.mode != "race":
-            raise ValueError("Official mode races on Track 3 (ICRA 2026).")
-        player = options.official_player or find_player(options.source)
+        from sim.official import SPAWNS, TRACK, OfficialSimulator, find_player, predict_pose
+        if options.track not in SPAWNS or options.mode not in ("map", "race"):
+            raise ValueError("Official mode supports mapping and racing on ICRA 2025 and ICRA 2026.")
+        if official_pace and (options.track != TRACK or options.mode != "race"):
+            raise ValueError("The stock Track 3 pace limits apply to ICRA 2026 races.")
+        player = options.official_player or (find_player(options.source) if options.track == TRACK else None)
         if player is None or not player.is_file():
             raise ValueError("Select the official AutoDRIVE Simulator executable.")
         simulator = OfficialSimulator(player, options.source, output, publish, stopped,
-                                      options.official_port, rate)
+                                      options.official_port, rate, track=options.track)
         simulator.compensate_timing = official_compensation
     else:
         simulator = Simulator(options.source, options.track, output, options.visible, options.time_scale)
@@ -180,12 +182,12 @@ def parser():
     args.add_argument("--output", type=Path, default=Path(__file__).parent / "runs")
     args.add_argument("--map-dir", type=Path)
     args.add_argument("--path", type=Path, help="race on an explicit path.npz in the selected map frame")
-    args.add_argument("--official", action="store_true", help="race on the stock official Track 3 player")
+    args.add_argument("--official", action="store_true", help="use a stock ICRA 2025 or ICRA 2026 player")
     args.add_argument("--official-pace", action="store_true",
                       help="apply the stock Track 3 pace limits to the selected speed profile")
     args.add_argument("--official-compensation", action="store_true",
                       help="synchronize official bridge replies and predict pose at command application")
-    args.add_argument("--official-player", type=Path, help="path to the official Track 3 executable")
+    args.add_argument("--official-player", type=Path, help="path to the official AutoDRIVE executable")
     args.add_argument("--official-port", type=int, default=4567, help="localhost port for the stock player")
     args.add_argument("--rate", type=float, default=10)
     args.add_argument("--wall-side", choices=("left", "right"), default="right")
@@ -228,6 +230,10 @@ if __name__ == "__main__":
         output = options.output
         if output == Path(__file__).parent / "runs":
             output = output / options.track / datetime.now().strftime(f"{options.mode}-%Y%m%d-%H%M%S")
-        summary = run(options, output)
+        def publish(row):
+            if options.official and "status" in row:
+                print(row["status"], flush=True)
+
+        summary = run(options, output, publish)
         print(json.dumps(summary, indent=2))
         raise SystemExit(summary["result"] != "completed")

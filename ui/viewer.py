@@ -157,7 +157,7 @@ def show(options):
         wall_history.clear()
         metrics.set("")
         update_choices()
-        status.set(selected_path.label if selected_path else "Map selected. Select Plan to generate a path.")
+        status.set(selected_path.label if selected_path else "Map selected. Select Optimize Raceline.")
 
     def choose_map(_event):
         index = map_picker.current()
@@ -289,7 +289,7 @@ def show(options):
                 else:
                     result = run(current, output, queue.put, stop.is_set)
                     if mode == "map" and result["result"] == "completed":
-                        queue.put({"map_dir": output, "status": f"Map saved in {output}. Select Plan.", "refresh": True})
+                        queue.put({"map_dir": output, "status": f"Map saved in {output}. Select Optimize Raceline.", "refresh": True})
                     elif mode == "race":
                         queue.put({"refresh": True})
             except Exception as exc:
@@ -307,6 +307,7 @@ def show(options):
                 launch("race")
 
     ttk.Button(controls, text="Map", command=lambda: launch("map")).pack(side="left", padx=4)
+    ttk.Button(controls, text="Optimize Raceline", command=lambda: launch("auto-tune")).pack(side="left", padx=4)
     ttk.Button(controls, text="Plan", command=lambda: launch("plan")).pack(side="left", padx=4)
     ttk.Button(controls, text="Race", command=lambda: launch("race")).pack(side="left", padx=4)
     ttk.Button(library, text="Race Official Track 3",
@@ -315,9 +316,8 @@ def show(options):
     tuning = ttk.Frame(library)
     tuning.grid(row=4, column=1, columnspan=2, sticky="ew", pady=(7, 3))
     ttk.Button(tuning, text="Joint Plan", command=lambda: launch("joint-plan")).pack(side="left")
-    ttk.Button(tuning, text="Auto Tune", command=lambda: launch("auto-tune")).pack(side="left", padx=4)
     ttk.Button(tuning, text="Test Official Pace",
-               command=lambda: launch("race", official=True, test_pace=True)).pack(side="left")
+               command=lambda: launch("race", official=True, test_pace=True)).pack(side="left", padx=4)
     latest_button = ttk.Button(tuning, text="Race Latest Plan", command=race_latest)
     latest_button.pack(side="left", padx=(14, 4))
     ttk.Label(tuning, textvariable=latest_plan_label).pack(side="left")
