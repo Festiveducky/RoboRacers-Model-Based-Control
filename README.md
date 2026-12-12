@@ -181,7 +181,7 @@ $py = 'slam_mpc/.venv/Scripts/python.exe'
 & $py slam_mpc/run.py race --track icra-2026 --map-dir slam_mpc/runs/icra-2026/autonomous --path slam_mpc/runs/geometry-study/held-out-search/E-2.0.npz --speed 10 --lateral 9.3 --tight-lateral 6.8 --laps 3
 ```
 
-`benchmark.py` races the candidate files and pace settings from a JSON configuration. It ranks completed attempts first, then collisions and clean-lap count, then median and P90 flying laps. Use a new output folder for each comparison. [Example configuration](runs/reserve-study/held-compare.json) · [Reserve study, plots, and results](runs/reserve-study/report.md)
+`benchmark.py` races the candidate files and pace settings from a JSON configuration. It ranks completed attempts first, then collisions and clean-lap count, then median and P90 flying laps. Use a new output folder for each comparison. Pass `--official` to replay the same Track 3 comparison with timing compensation. Click **Connect** in the official player's menu at the start of each attempt. [Example configuration](runs/reserve-study/held-compare.json) · [Reserve study, plots, and results](runs/reserve-study/report.md)
 
 The [joint optimization readiness study](runs/official-readiness/report.md) compares repeat 10 Hz and 20 Hz control on Track 3 and tests half-second predictions against 40 Hz telemetry. The new-session default is 10 Hz. Saved 20 Hz profiles show their rate in the dashboard.
 
@@ -208,7 +208,7 @@ The solver proposes candidates for closed-loop validation. Use **Refresh Lists**
 `Plan` in the dashboard builds a minimum-curvature line. The controls below it expose the joint planning workflow.
 
 - **Joint Plan** generates a raceline and speed profile and selects them when the solve finishes. It uses the pace fields when starting from a map and inherits the limits from a selected joint profile.
-- **Auto Tune** tries successive joint refinements, screens them in lockstep Unity, and uses collision logs to generate smaller steps where needed. It selects a candidate only after repeat races. The dashboard keeps the current selection when no candidate improves on the baseline. Tuning can take several minutes. **Stop** cancels the current race or stops after the current solver pass.
+- **Auto Tune** first screens course-specific race pace on conservative joint plans using the selected raceline. It compares the finalists against the original profile in two three-lap lockstep races. The Track 3 pace screen uses at least 20 Hz. When the pace search finds no winner, Auto Tune tries joint refinements and uses collision logs to generate smaller steps where needed. The dashboard keeps the current selection when no candidate improves on the baseline. **Stop** cancels the current race or stops after the current solver pass.
 - **Race Latest Plan** runs the newest saved plan for the selected course in lockstep Unity. The label beside it shows the plan and survey it will use.
 - **Test Official Pace** runs the selected speed profile on official Track 3 with timing compensation and its saved targets. **Race Official Track 3** uses the usual conservative fallback for profiles without a verified official result.
 
